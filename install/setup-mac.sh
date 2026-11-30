@@ -57,7 +57,7 @@ PY="$(brew --prefix python@3.12)/bin/python3.12"
 
 say "Python-Umgebung und TonieToolbox"
 [ -x "$ROOT/venv/bin/python" ] || "$PY" -m venv "$ROOT/venv" || die "Python-Umgebung konnte nicht erstellt werden."
-"$ROOT/venv/bin/pip" install --quiet --upgrade pip tonietoolbox pillow || die "Paket-Installation fehlgeschlagen."
+"$ROOT/venv/bin/pip" install --quiet --upgrade pip 'tonietoolbox>=0.6.5,<0.7' pillow || die "Paket-Installation fehlgeschlagen."
 
 say "Programm kopieren"
 rm -rf "$ROOT/app"
