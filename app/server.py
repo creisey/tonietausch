@@ -180,6 +180,84 @@ def env():
         e["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + e.get("PATH", "/usr/bin:/bin")
     return e
 
+# ---------- TonieToolbox ----------
+TT_INFO = None
+TT_LOCK = threading.Lock()
+
+def tt_info():
+    """Version und Hilfetext von TonieToolbox einmal auslesen (für Options-Erkennung)."""
+    global TT_INFO
+    with TT_LOCK:
+        if TT_INFO is not None:
+            return TT_INFO
+        info = {"version": "unbekannt", "hilfe": ""}
+        for args, key in ((["--version"], "version"), (["-h"], "hilfe")):
+            try:
+                r = subprocess.run([TT] + args, env=env(), stdin=subprocess.DEVNULL, capture_output=True,
+                                   text=True, encoding="utf-8", errors="replace", timeout=120, **NOWIN)
+                out = ((r.stdout or "") + (r.stderr or "")).strip()
+                if key == "version":
+                    m = re.search(r"\d+\.\d+[\w.\-]*", out)
+                    info[key] = m.group(0) if m else (out[:40] or "unbekannt")
+                else:
+                    info[key] = out
+            except Exception as e:
+                print("TonieToolbox nicht ausführbar:", e, flush=True)
+        TT_INFO = info
+        return info
+
+def tt_has(opt):
+    return re.search(r"(?<![\w-])" + re.escape(opt) + r"(?![\w-])", tt_info()["hilfe"]) is not None
+
+def find_tool(name):
+    """ffmpeg/opusenc suchen: PATH, venv, Homebrew, von TonieToolbox geladene Kopien."""
+    exe = name + (".exe" if IS_WIN else "")
+    p = shutil.which(name, path=env().get("PATH"))
+    if p:
+        return p
+    cands = [os.path.join(BIN, exe), "/opt/homebrew/bin/" + name, "/usr/local/bin/" + name]
+    cands += sorted(glob.glob(os.path.join(os.path.expanduser("~"), ".tonietoolbox", "**", exe), recursive=True))
+    for c in cands:
+        if os.path.isfile(c):
+            return c
+    return None
+
+def tt_error(out):
+    """Aus der TonieToolbox-Ausgabe nur die eigentliche Fehlerzeile holen."""
+    lines = [l.strip() for l in (out or "").splitlines() if l.strip()]
+    err = [l for l in lines if re.search(r"\berror\b|fehler", l, re.I) and not l.lower().startswith("usage")]
+    msg = err[-1] if err else (lines[-1] if lines else "keine Ausgabe")
+    return re.sub(r"^tonietoolbox:\s*", "", msg)[-500:]
+
+def tt_convert(lst, out_dir, ts):
+    """Umwandeln mit nur den Optionen, die die installierte TonieToolbox kennt."""
+    ff, oe = find_tool("ffmpeg"), find_tool("opusenc")
+    cmd = [TT, lst, "tonie.taf", "-t", str(ts)]
+    if ff and tt_has("--ffmpeg"):
+        cmd += ["--ffmpeg", ff]
+    if oe and tt_has("--opusenc"):
+        cmd += ["--opusenc", oe]
+    if not (ff and oe):
+        if tt_has("-A"):
+            cmd.append("-A")
+        elif tt_has("--auto-download"):
+            cmd.append("--auto-download")
+    r, out = None, ""
+    for _ in range(4):
+        r = subprocess.run(cmd, cwd=out_dir, env=env(), stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", **NOWIN)
+        out = (r.stderr or "") + (r.stdout or "")
+        m = re.search(r"unrecognized arguments?:\s*(.+)", out)
+        if r.returncode == 0 or not m:
+            break
+        bad = set(m.group(1).split())
+        new = cmd[:3] + [a for a in cmd[3:] if a not in bad]
+        if new == cmd:
+            break
+        print("TonieToolbox kennt nicht:", " ".join(sorted(bad)), "– neuer Versuch", flush=True)
+        cmd = new
+    return r, out, ff, oe
+
 def safe_id(s):
     s = re.sub(r"[^A-Za-z0-9]", "", s or "")
     if not s:
@@ -358,12 +436,15 @@ def apply(card, key, session, order, name):
     with open(lst, "w", encoding="utf-8") as f:
         f.write("\n".join(files) + "\n")
     ts = int(time.time()) - 0x50000000
-    r = subprocess.run([TT, lst, "tonie.taf", "-t", str(ts), "-A"], cwd=out_dir, env=env(),
-                       stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", **NOWIN)
+    r, out, ff, oe = tt_convert(lst, out_dir, ts)
     tafs = sorted(glob.glob(os.path.join(out_dir, "**", "*.taf"), recursive=True), key=os.path.getmtime)
     if r.returncode != 0 or not tafs:
-        raise RuntimeError("Umwandlung fehlgeschlagen:\n" + ((r.stderr or "") + (r.stdout or ""))[-1500:])
+        tip = ""
+        if not ff:
+            tip = "\nffmpeg nicht gefunden – bitte das Setup (install/setup-mac.sh bzw. setup-windows.ps1) erneut ausführen."
+        elif not oe:
+            tip = "\nopusenc nicht gefunden – bitte das Setup (install/setup-mac.sh bzw. setup-windows.ps1) erneut ausführen."
+        raise RuntimeError("Umwandlung fehlgeschlagen (TonieToolbox %s):\n%s%s" % (tt_info()["version"], tt_error(out), tip))
     new = tafs[-1]
     nh = read_header(new)
     if not nh:
@@ -914,6 +995,7 @@ if __name__ == "__main__":
     shutil.rmtree(os.path.join(DATA, "vorschau"), ignore_errors=True)
     read_tonies()
     threading.Thread(target=refresh_tonies, daemon=True).start()
+    threading.Thread(target=lambda: print("TonieToolbox-Version:", tt_info()["version"], flush=True), daemon=True).start()
     SERVER = ThreadingHTTPServer(("127.0.0.1", PORT), H)
     print("TonieTausch läuft auf http://127.0.0.1:%d" % PORT, flush=True)
     SERVER.serve_forever()

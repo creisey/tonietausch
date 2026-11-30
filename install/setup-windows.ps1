@@ -34,7 +34,7 @@ if (-not (Test-Path $venvPy)) {
   & $py -m venv (Join-Path $Root 'venv')
   if ($LASTEXITCODE -ne 0) { Fail 'Python-Umgebung konnte nicht erstellt werden.' }
 }
-& $venvPy -m pip install --quiet --upgrade pip tonietoolbox pillow
+& $venvPy -m pip install --quiet --upgrade pip 'tonietoolbox>=0.6.5,<0.7' pillow
 if ($LASTEXITCODE -ne 0) { Fail 'Paket-Installation fehlgeschlagen.' }
 
 Say 'Programm kopieren'
